@@ -85,6 +85,11 @@ export type StatementProblem =
 
 /** The fields a passing claim vouches for. Times are the device's clock. */
 export type ClaimedRecording = {
+  /**
+   * Address of the claim these fields came from. A reader who wants to point
+   * another statement at this take, such as a tape's running order, names this.
+   */
+  claimAddress: string
   deviceKey: string
   startedAt: string
   endedAt: string
@@ -269,6 +274,11 @@ function isCanonical(bytes: Uint8Array, signed: Signed<unknown>): boolean {
   )
 }
 
+// Code-unit order, not `localeCompare`, so every platform sorts the same way.
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 /** Sorts unparseable times last, so they never win "earliest". */
 function timeOf(iso: string): number {
   const time = Date.parse(iso)
@@ -384,7 +394,7 @@ export async function verifyRecordingStatements(
     .map(({ receipt }) => receipt)
     .sort((a, b) => timeOf(a.receivedAt) - timeOf(b.receivedAt))[0]
 
-  const claimed = (claim: RecordingClaim) => {
+  const claimed = (claimAddress: string, claim: RecordingClaim) => {
     const address = claim.deviceCert
     const link = address !== undefined ? links.get(address) : undefined
     const revocation =
@@ -392,7 +402,7 @@ export async function verifyRecordingStatements(
         ? firstRevocation(address, link, revocations)
         : undefined
     return {
-      ...claimedRecording(claim),
+      ...claimedRecording(claimAddress, claim),
       ...(session && { session: verifiedSession(session) }),
       ...(link && { person: verifiedPerson(link), deviceLink: address }),
       ...(revocation && {
@@ -405,15 +415,19 @@ export async function verifyRecordingStatements(
     const claim = claims.get(earliest.claim)!
     return {
       state: 'verified',
-      ...claimed(claim),
+      ...claimed(earliest.claim, claim),
       receivedAt: earliest.receivedAt,
       recordedByHost: earliest.hostKey === claim.deviceKey,
     }
   }
-  // All passing claims describe this recording's audio, so any one will do.
-  const [claim] = claims.values()
-  if (claim) {
-    return { state: 'device-only', ...claimed(claim) }
+  // All passing claims describe this recording's audio, so any one will do for
+  // the claimed fields. Which one is still taken in address order rather than
+  // in listed order: `claimAddress` differs between them, and the document's
+  // list is peer-editable, so two readers must not report different addresses
+  // for the same take.
+  const [address] = [...claims.keys()].sort(compare)
+  if (address !== undefined) {
+    return { state: 'device-only', ...claimed(address, claims.get(address)!) }
   }
   return { state: 'unverified' }
 }
@@ -451,8 +465,12 @@ function revokedDeviceLink(
   }
 }
 
-function claimedRecording(claim: RecordingClaim): ClaimedRecording {
+function claimedRecording(
+  claimAddress: string,
+  claim: RecordingClaim,
+): ClaimedRecording {
   return {
+    claimAddress,
     deviceKey: claim.deviceKey,
     startedAt: claim.startedAt,
     endedAt: claim.endedAt,

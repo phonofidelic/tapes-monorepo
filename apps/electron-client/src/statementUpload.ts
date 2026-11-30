@@ -4,6 +4,7 @@ import {
   DEVICE_REVOCATION_TYPE,
   DEVICE_VOUCH_TYPE,
   HOST_RECEIPT_TYPE,
+  MAX_STATEMENT_BYTES,
   RECORDING_CLAIM_TYPE,
   SESSION_RECORD_TYPE,
   STATEMENT_MIME_TYPE,
@@ -42,8 +43,8 @@ import { BlobTooLargeError, type BlobStore } from './blobStore'
  * stays testable in a plain node process.
  */
 
-/** Statements are a few hundred bytes. This is a stop, not a policy. */
-export const MAX_STATEMENT_BYTES = 64 * 1024
+// `MAX_STATEMENT_BYTES` lives in the provenance package, because a signer has
+// to know the limit too, not only the host that enforces it.
 
 /** Why an uploaded statement was not stored. */
 export type StatementProblem =

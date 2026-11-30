@@ -245,6 +245,67 @@ export type SyncProof = {
   deviceKey: string
 }
 
+export const TAPE_TYPE = 'tapes/tape@1'
+
+/**
+ * One contributor and what they did. A credit, not a share: it says who played,
+ * not who owns anything.
+ *
+ * One entry per person, however many roles they had, so the set of people who
+ * must confirm a tape is exactly its credits' person keys. Two entries for one
+ * key could also carry two spellings of a name, which one confirmation could
+ * not sensibly cover.
+ */
+export type TapeCredit = {
+  /** The contributor's base64url Ed25519 person key. */
+  personKey: string
+  /** The name printed on the tape. The person signs it by confirming. */
+  personName: string
+  /** What they did, e.g. `['vocals', 'drums']` or `['recorded by']`. */
+  roles: string[]
+}
+
+/**
+ * Signed by the person who assembled the tape, with their person key. A tape is
+ * what a band releases: a set of takes in order, with credits.
+ *
+ * Nothing here is sorted. Take order is the running order, and credit order is
+ * how the credits are printed, so both are part of what was signed.
+ */
+export type Tape = {
+  type: typeof TAPE_TYPE
+  title: string
+  notes?: string
+  /** Addresses of the takes' Signed<RecordingClaim>s, in playing order. */
+  takes: string[]
+  credits: TapeCredit[]
+  /** The signer's base64url Ed25519 public key. */
+  personKey: string
+  /** The assembler's clock. */
+  assembledAt: string
+}
+
+export const TAPE_CONFIRMATION_TYPE = 'tapes/tape-confirm@1'
+
+/**
+ * Signed by a credited person to stand behind one tape's credits. `Signed<T>`
+ * carries one signature, so co-signing is a statement each person makes of
+ * their own, pointing at the tape the way a receipt points at a claim.
+ *
+ * It names only the tape's address, and that is enough: an address is the hash
+ * of the whole signed tape, so confirming it confirms the title, the notes, the
+ * running order and every name printed on it.
+ */
+export type TapeConfirmation = {
+  type: typeof TAPE_CONFIRMATION_TYPE
+  /** Address of the Signed<Tape> whose credits this confirms. */
+  tape: string
+  /** The signer's base64url Ed25519 public key. */
+  personKey: string
+  /** The signer's clock. */
+  confirmedAt: string
+}
+
 export type Statement =
   | RecordingClaim
   | HostReceipt
@@ -252,3 +313,5 @@ export type Statement =
   | DeviceCertificate
   | DeviceVouch
   | DeviceRevocation
+  | Tape
+  | TapeConfirmation
