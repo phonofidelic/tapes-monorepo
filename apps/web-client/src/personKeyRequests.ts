@@ -4,6 +4,8 @@ import {
   createDeviceRevocation,
   createJoinRequest,
   createPasskeyRecordWrite,
+  createTape,
+  createTapeConfirmation,
   createVouchRequest,
   decodeSignedStatement,
   encodeSignedStatement,
@@ -16,6 +18,7 @@ import {
   wrapPersonKeyWithPasskey,
   type PasskeySecret,
   type RevocationReason,
+  type TapeCredit,
 } from '@tapes-monorepo/provenance'
 import { loadDeviceSigningKey } from './deviceSigningKey'
 import {
@@ -125,6 +128,40 @@ export async function signDeviceRevocation(details: {
     identity.keyPair,
   )
   return { revocation: encodeSignedStatement(revocation) }
+}
+
+/**
+ * Signs a tape with this guest's person key. A device the host vouched for
+ * holds no person key, so it cannot assemble a tape: a vouch is the host's
+ * word about a device, not the person standing behind a set of credits.
+ */
+export async function signTape(details: {
+  title: string
+  notes?: string
+  takes: string[]
+  credits: TapeCredit[]
+}): Promise<{ tape: string }> {
+  const identity = await loadPersonIdentity()
+  if (!identity) {
+    throw new Error('There is no person key to assemble a tape with')
+  }
+  const tape = await createTape(details, identity.keyPair)
+  return { tape: encodeSignedStatement(tape) }
+}
+
+/**
+ * Signs a confirmation of one tape's credits. As with a tape, a vouched device
+ * cannot: a host's vouch never counts as a person's confirmation.
+ */
+export async function signTapeConfirmation(
+  tape: string,
+): Promise<{ confirmation: string }> {
+  const identity = await loadPersonIdentity()
+  if (!identity) {
+    throw new Error('There is no person key to confirm credits with')
+  }
+  const confirmation = await createTapeConfirmation({ tape }, identity.keyPair)
+  return { confirmation: encodeSignedStatement(confirmation) }
 }
 
 /** Signs a request for the host to vouch for this device as `personKey`. */

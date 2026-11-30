@@ -22,6 +22,7 @@ import {
   createRecordingClaim,
   encodeSignedStatement,
   exportPublicKey,
+  type TapeCredit,
 } from '@tapes-monorepo/provenance'
 import { loadDeviceSigningKey } from './deviceSigningKey'
 import { generatePassphrase } from './passphrase'
@@ -39,6 +40,8 @@ import {
   restorePersonKeyWithPasskey,
   signDeviceRevocation,
   signJoinRequest,
+  signTape,
+  signTapeConfirmation,
   signVouchRequest,
 } from './personKeyRequests'
 
@@ -139,6 +142,25 @@ type EventData =
         deviceKey: string
         deviceLink: string
         reason: 'lost' | 'retired' | 'wrong-person'
+        requestId: string
+      }
+    }
+  | {
+      type: 'person:sign-tape'
+      payload: {
+        title: string
+        notes?: string
+        /** Claim addresses of the takes, in running order. */
+        takes: string[]
+        credits: TapeCredit[]
+        requestId: string
+      }
+    }
+  | {
+      type: 'person:sign-tape-confirm'
+      payload: {
+        /** Address of the signed tape whose credits this confirms. */
+        tape: string
         requestId: string
       }
     }
@@ -469,6 +491,29 @@ onmessage = async (event) => {
             true,
             await acceptVouch(vouch, pinnedHostKey),
           )
+        } catch (error) {
+          respond(type, requestId, false, undefined, error)
+        }
+        break
+      }
+      case 'person:sign-tape': {
+        const { title, notes, takes, credits, requestId } = payload
+        try {
+          respond(
+            type,
+            requestId,
+            true,
+            await signTape({ title, notes, takes, credits }),
+          )
+        } catch (error) {
+          respond(type, requestId, false, undefined, error)
+        }
+        break
+      }
+      case 'person:sign-tape-confirm': {
+        const { tape, requestId } = payload
+        try {
+          respond(type, requestId, true, await signTapeConfirmation(tape))
         } catch (error) {
           respond(type, requestId, false, undefined, error)
         }
