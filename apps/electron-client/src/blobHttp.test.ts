@@ -11,6 +11,8 @@ import {
   createHostReceipt,
   createRecordingClaim,
   createSessionRecord,
+  createTape,
+  createTapeConfirmation,
   createVouchRequest,
   decodeSignedStatement,
   DEVICE_CERTIFICATE_HEADER,
@@ -28,6 +30,12 @@ import {
 import { startSyncServer, stopSyncServer } from './syncServer'
 import { createBlobStore } from './blobStore'
 import { createBlobRequestHandler } from './blobHttp'
+
+// Two people who get credited on the tapes below. Sam assembles them.
+const samKeys = await generateSigningKeyPair()
+const adaKeys = await generateSigningKeyPair()
+const samKey = await exportPublicKey(samKeys.publicKey)
+const adaKey = await exportPublicKey(adaKeys.publicKey)
 
 const TOKEN = 'test-blob-token'
 const DOC = 'automerge:doc-a'
@@ -1152,5 +1160,241 @@ describe('signed statements on upload', () => {
     const response = await sendStatement(origin, 'x'.repeat(70 * 1024))
 
     expect(response.status).toBe(413)
+  })
+
+  describe('tapes and their confirmations', () => {
+    /**
+     * A host of its own, for copying statements to somewhere that took no part
+     * in making them. `startSyncServer` is a singleton, so a second one has to
+     * be built from the handler, as `startCappedHost` does.
+     */
+    async function startSecondHost() {
+      const blobRoot = await tempDir('tapes-blobs-')
+      const handle = createBlobRequestHandler({
+        store: createBlobStore(blobRoot),
+        token: TOKEN,
+      })
+      extraServer = http.createServer((request, response) => {
+        void handle(request, response).then((handled) => {
+          if (!handled) {
+            response.writeHead(404)
+            response.end()
+          }
+        })
+      })
+      const port = await new Promise<number>((resolve) => {
+        extraServer!.listen(0, '127.0.0.1', () => {
+          const address = extraServer!.address()
+          resolve(typeof address === 'object' && address ? address.port : 0)
+        })
+      })
+      return { origin: `http://127.0.0.1:${port}`, blobRoot }
+    }
+
+    /** A tape over `takes`, crediting Sam and Ada. */
+    async function signedTape(takes: string[], keys?: CryptoKeyPair) {
+      return createTape(
+        {
+          title: 'Two clocks, no master',
+          takes,
+          credits: [
+            { personKey: samKey, personName: 'Sam', roles: ['drums'] },
+            { personKey: adaKey, personName: 'Ada', roles: ['bass'] },
+          ],
+          assembledAt: new Date('2026-11-20T18:00:00.000Z'),
+        },
+        keys ?? samKeys,
+      )
+    }
+
+    /** A host holding the audio and one claim over it, plus that tape. */
+    async function hostWithTape() {
+      const { origin } = await startHost()
+      await upload(origin, AUDIO)
+      const claim = await signedClaim()
+      await sendStatement(origin, asText(claim))
+      const tape = await signedTape([await statementAddress(claim)])
+      return { origin, claim, tape }
+    }
+
+    it('stores a tape once it holds one of the takes it lists', async () => {
+      const { origin } = await startHost()
+      await upload(origin, AUDIO)
+      const claim = await signedClaim()
+      await sendStatement(origin, asText(claim))
+      // A take this host was never sent, listed alongside one it holds.
+      const tape = await signedTape([
+        'cd'.repeat(32),
+        await statementAddress(claim),
+      ])
+
+      const response = await sendStatement(origin, asText(tape))
+
+      expect(response.status).toBe(201)
+      expect(((await response.json()) as { hash: string }).hash).toBe(
+        await statementAddress(tape),
+      )
+    })
+
+    it('refuses a tape listing no take it holds', async () => {
+      const { origin } = await startHost()
+      await upload(origin, AUDIO)
+      const tape = await signedTape(['cd'.repeat(32)])
+
+      expect(await problemOf(await sendStatement(origin, asText(tape)))).toBe(
+        'claim-missing',
+      )
+    })
+
+    it('refuses a tape naming a take that was stored as audio', async () => {
+      const { origin } = await startHost()
+      await upload(origin, AUDIO)
+      const claim = await signedClaim()
+      // Stored under an audio MIME type, so nothing checked it as a claim.
+      await upload(origin, asText(claim), { contentType: 'audio/wav' })
+      const tape = await signedTape([await statementAddress(claim)])
+
+      expect(await problemOf(await sendStatement(origin, asText(tape)))).toBe(
+        'claim-missing',
+      )
+    })
+
+    it('refuses a tape whose signature does not verify', async () => {
+      const { origin, tape } = await hostWithTape()
+      const retitled = {
+        ...tape,
+        payload: { ...tape.payload, title: 'Renamed by a peer' },
+      }
+
+      expect(
+        await problemOf(await sendStatement(origin, asText(retitled))),
+      ).toBe('bad-signature')
+    })
+
+    it('refuses a tape that is not in canonical form', async () => {
+      const { origin, tape } = await hostWithTape()
+
+      expect(
+        await problemOf(
+          await sendStatement(origin, JSON.stringify(tape, null, 2)),
+        ),
+      ).toBe('not-canonical')
+    })
+
+    it('stores a confirmation once it holds the tape it names', async () => {
+      const { origin, tape } = await hostWithTape()
+      await sendStatement(origin, asText(tape))
+      const confirmation = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        adaKeys,
+      )
+
+      const response = await sendStatement(origin, asText(confirmation))
+
+      expect(response.status).toBe(201)
+      expect(((await response.json()) as { hash: string }).hash).toBe(
+        await statementAddress(confirmation),
+      )
+    })
+
+    it('refuses a confirmation for a tape it does not hold', async () => {
+      const { origin, tape } = await hostWithTape()
+      const confirmation = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        adaKeys,
+      )
+
+      expect(
+        await problemOf(await sendStatement(origin, asText(confirmation))),
+      ).toBe('tape-missing')
+    })
+
+    it('refuses a confirmation naming a tape that was stored as audio', async () => {
+      const { origin, tape } = await hostWithTape()
+      await upload(origin, asText(tape), { contentType: 'audio/wav' })
+      const confirmation = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        adaKeys,
+      )
+
+      expect(
+        await problemOf(await sendStatement(origin, asText(confirmation))),
+      ).toBe('tape-missing')
+    })
+
+    it('refuses a confirmation from someone the tape does not credit', async () => {
+      const { origin, tape } = await hostWithTape()
+      await sendStatement(origin, asText(tape))
+      const uninvited = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        await generateSigningKeyPair(),
+      )
+
+      expect(
+        await problemOf(await sendStatement(origin, asText(uninvited))),
+      ).toBe('not-credited')
+    })
+
+    it('refuses a confirmation whose signature does not verify', async () => {
+      const { origin, tape } = await hostWithTape()
+      await sendStatement(origin, asText(tape))
+      const confirmation = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        adaKeys,
+      )
+      const reassigned = {
+        ...confirmation,
+        payload: { ...confirmation.payload, personKey: samKey },
+      }
+
+      expect(
+        await problemOf(await sendStatement(origin, asText(reassigned))),
+      ).toBe('bad-signature')
+    })
+
+    it('takes a tape and its confirmations copied to another host', async () => {
+      // This host holds the audio and the claim but took no part in the
+      // assembling. It is the shape of the problem TAP-212 fixed for session
+      // records, so it is covered here for tapes too.
+      const { origin } = await startSecondHost()
+      await upload(origin, AUDIO)
+      const claim = await signedClaim()
+      const tape = await signedTape([await statementAddress(claim)])
+      const confirmation = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        adaKeys,
+      )
+
+      // In order: each statement is refused until the one it depends on is
+      // stored.
+      for (const signed of [claim, tape, confirmation]) {
+        expect((await sendStatement(origin, asText(signed))).status).toBe(201)
+      }
+
+      for (const signed of [claim, tape, confirmation]) {
+        const address = await statementAddress(signed)
+        const fetched = await fetch(`${origin}/blobs/${address}`, {
+          headers: authed(),
+        })
+        expect(fetched.headers.get('content-type')).toBe('application/json')
+        expect(await fetched.json()).toEqual(signed)
+      }
+    })
+
+    it('refuses a confirmation sent before the tape it names', async () => {
+      const { origin, tape } = await hostWithTape()
+      const confirmation = await createTapeConfirmation(
+        { tape: await statementAddress(tape) },
+        adaKeys,
+      )
+
+      expect(
+        await problemOf(await sendStatement(origin, asText(confirmation))),
+      ).toBe('tape-missing')
+      expect((await sendStatement(origin, asText(tape))).status).toBe(201)
+      expect((await sendStatement(origin, asText(confirmation))).status).toBe(
+        201,
+      )
+    })
   })
 })

@@ -198,7 +198,12 @@ export async function bootstrapRendererRepo({
   // different repo rather than inventing a new document.
   const load = async (candidate: Repo): Promise<RendererRepoBootstrap> => {
     if (!storedUrl) {
-      const handle = candidate.create<RootDocument>({ recordings: [] })
+      // `tapes` is created here, not on first use: two guests each creating
+      // the key would make conflicting maps, and Automerge would keep one.
+      const handle = candidate.create<RootDocument>({
+        recordings: [],
+        tapes: {},
+      })
       return {
         status: 'ready',
         repo: candidate,

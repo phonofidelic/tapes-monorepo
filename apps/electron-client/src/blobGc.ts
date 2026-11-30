@@ -12,7 +12,8 @@ import type { BlobStore, StoredObject } from './blobStore'
  * writing an object and its ref record, a peer that deleted a recording while
  * offline, or an upload abandoned outside `tmp/`. This walks every root
  * document the host holds and unlinks objects none of them reference. A
- * recording references its audio and its statements.
+ * recording references its audio and its statements, and a root document
+ * references its tapes' statements.
  * Kept out of `blobStore.ts` so the store stays free of Automerge and Electron
  * imports and can be tested in a plain node process.
  */
@@ -108,9 +109,53 @@ function isRootDoc(doc: Doc | undefined): doc is Doc & RootDocument {
 }
 
 /**
+ * Adds a root document's tape statements to the live set: the tape itself and
+ * the confirmations its credited people signed.
+ *
+ * This does not change what is kept. A tape statement is uploaded against the
+ * root document, so `isOwnedStatement` already rescues it for as long as that
+ * document lives, listed or not. Marking is for a truthful `live` count in the
+ * sweep's log, and so that a later change to the rescue rule does not quietly
+ * start deleting tapes.
+ *
+ * What that rescue costs: a tape statement left behind by an edit, or by a tape
+ * being dropped, stays on any host that missed the release. Core releases those
+ * addresses when it supersedes a tape, so the leak is bounded by hosts that
+ * were offline at the time — a few hundred bytes each, against a store measured
+ * in gigabytes.
+ *
+ * Any peer can write the root document, so every value here is checked rather
+ * than trusted.
+ */
+function markTapeStatements(tapes: unknown, live: Set<string>): void {
+  if (typeof tapes !== 'object' || tapes === null) {
+    return
+  }
+  for (const record of Object.values(tapes as Record<string, unknown>)) {
+    if (typeof record !== 'object' || record === null) {
+      continue
+    }
+    const { tape, statements } = record as {
+      tape?: unknown
+      statements?: unknown
+    }
+    if (typeof tape === 'string') {
+      live.add(tape)
+    }
+    if (Array.isArray(statements)) {
+      for (const hash of statements) {
+        if (typeof hash === 'string') {
+          live.add(hash)
+        }
+      }
+    }
+  }
+}
+
+/**
  * Whether a stored signed statement is still owned by a live document. That is
  * a recording for its claim and receipt, or a root document for a session
- * record.
+ * record or a tape.
  */
 async function isOwnedStatement(
   store: BlobStore,
@@ -171,6 +216,7 @@ export async function collectOrphanedBlobs({
 
   const roots: AutomergeUrl[] = []
   const recordingUrls = new Set<AutomergeUrl>()
+  const live = new Set<string>()
   for (const url of candidates) {
     let doc: Doc | undefined
     try {
@@ -198,6 +244,7 @@ export async function collectOrphanedBlobs({
         recordingUrls.add(recording)
       }
     }
+    markTapeStatements(doc.tapes, live)
   }
 
   if (roots.length === 0 && objects.length > 0) {
@@ -206,7 +253,6 @@ export async function collectOrphanedBlobs({
     return empty('No root documents found; refusing to sweep')
   }
 
-  const live = new Set<string>()
   for (const url of recordingUrls) {
     let doc: Doc | undefined
     try {

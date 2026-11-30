@@ -47,6 +47,41 @@ export type Recording = {
   mimeType?: string
 }
 
+/** Someone asking the assembler to change a tape before they confirm it. */
+export type ChangeRequest = {
+  /** The person key of whoever asked. */
+  personKey: string
+  note?: string
+  /** The requester's clock. ISO 8601. */
+  requestedAt: string
+}
+
+/**
+ * A tape in the library: a pointer to the signed statement that is the tape,
+ * and to the statements about it.
+ *
+ * Nothing here is evidence. The title, the running order and the credits live
+ * in the signed tape at `tape`, and who has co-signed them is decided by the
+ * confirmations. Any peer can edit this record.
+ */
+export type TapeRecord = {
+  /**
+   * Blob store address of the Signed<Tape>. A new one each time the tape is
+   * edited, since editing it makes a new statement.
+   */
+  tape: string
+  /**
+   * Addresses of the signed statements about this tape: the tape itself and
+   * each person's confirmation of its credits.
+   */
+  statements: string[]
+  /**
+   * Unsigned requests for changes. A nudge to the assembler, not evidence: any
+   * peer can write one, and nobody signs it.
+   */
+  changesRequested?: ChangeRequest[]
+}
+
 /**
  * The Automerge document a device opens first, named by the pairing link's
  * `am` parameter. Every recording is reached through it.
@@ -58,6 +93,17 @@ export type RootDocument = {
    * process writes this. Other devices read it and must not change it.
    */
   session?: PublishedSession
+  /**
+   * The tapes assembled from this library, keyed by an id that survives
+   * editing, so a tape keeps its identity when it is re-signed.
+   *
+   * A map rather than a list because two guests adding tapes at once would
+   * each have to create this key, and Automerge settles that conflict by
+   * keeping one value and dropping the other's entries. Shells create it with
+   * the document so that never arises; readers still tolerate its absence, for
+   * documents made before tapes existed.
+   */
+  tapes?: { [id: string]: TapeRecord }
 }
 
 /** An open host session, as published in the root document. */
