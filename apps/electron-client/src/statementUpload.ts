@@ -4,14 +4,20 @@ import {
   DEVICE_REVOCATION_TYPE,
   DEVICE_VOUCH_TYPE,
   HOST_RECEIPT_TYPE,
+  MAX_STATEMENT_BYTES,
   RECORDING_CLAIM_TYPE,
   SESSION_RECORD_TYPE,
   STATEMENT_MIME_TYPE,
+  TAPE_CONFIRMATION_TYPE,
+  TAPE_TYPE,
   checkDeviceLink,
   checkDeviceRevocation,
   checkHostReceipt,
   checkRecordingClaim,
   checkSessionRecord,
+  checkTape,
+  checkTapeConfirmation,
+  creditedKeys,
   parseSignedStatement,
   revocationCovers,
   statementAddress,
@@ -20,6 +26,7 @@ import {
   type DeviceLink,
   type RecordingClaim,
   type Signed,
+  type Tape,
 } from '@tapes-monorepo/provenance'
 import { BlobTooLargeError, type BlobStore } from './blobStore'
 
@@ -34,16 +41,17 @@ import { BlobTooLargeError, type BlobStore } from './blobStore'
  * record needs at least one of the claims it lists. A device certificate or
  * vouch needs the claim that names it, which the uploader identifies with
  * `?for=`. A revocation needs the certificate or vouch it withdraws, and its
- * signer must have been able to withdraw that one. A vouch from another host
- * is kept. Whether to trust that host is for readers to judge, as with
- * receipts.
+ * signer must have been able to withdraw that one. A tape needs one of the
+ * takes it lists, and a confirmation needs the tape it points at, with its
+ * signer credited on that tape. A vouch from another host is kept. Whether to
+ * trust that host is for readers to judge, as with receipts.
  *
  * Do not import `electron` here. The sync server uses this module, and it
  * stays testable in a plain node process.
  */
 
-/** Statements are a few hundred bytes. This is a stop, not a policy. */
-export const MAX_STATEMENT_BYTES = 64 * 1024
+// `MAX_STATEMENT_BYTES` lives in the provenance package, because a signer has
+// to know the limit too, not only the host that enforces it.
 
 /** Why an uploaded statement was not stored. */
 export type StatementProblem =
@@ -66,6 +74,10 @@ export type StatementProblem =
   | 'certificate-missing'
   /** The signer of the revocation could not withdraw that statement. */
   | 'revocation-not-permitted'
+  /** The confirmation names a tape this host does not hold. */
+  | 'tape-missing'
+  /** The confirmation's signer is not credited on the tape it names. */
+  | 'not-credited'
 
 export type StatementCheck =
   { ok: true } | { ok: false; problem: StatementProblem }
@@ -143,6 +155,12 @@ export async function checkUploadedStatement(
   }
   if (type === DEVICE_REVOCATION_TYPE) {
     return checkRevocationUpload(signed, store)
+  }
+  if (type === TAPE_TYPE) {
+    return checkTapeUpload(signed, store)
+  }
+  if (type === TAPE_CONFIRMATION_TYPE) {
+    return checkTapeConfirmationUpload(signed, store)
   }
   return { ok: false, problem: 'unknown-type' }
 }
@@ -234,6 +252,67 @@ async function checkRevocationUpload(
   return revocationCovers(check.revocation.payload, link.payload, deviceLink)
     ? { ok: true }
     : { ok: false, problem: 'revocation-not-permitted' }
+}
+
+/**
+ * A tape is stored once this host holds one of the takes it lists. One is
+ * enough, as with a session record: the other takes may belong to recordings
+ * this host was never sent.
+ */
+async function checkTapeUpload(
+  signed: Signed<unknown>,
+  store: BlobStore,
+): Promise<StatementCheck> {
+  const check = await checkTape(signed)
+  if (!check.ok) {
+    return { ok: false, problem: check.problem }
+  }
+  for (const address of check.tape.payload.takes) {
+    if (await holdsClaim(store, address)) {
+      return { ok: true }
+    }
+  }
+  return { ok: false, problem: 'claim-missing' }
+}
+
+/**
+ * A confirmation is stored once the tape it points at is here and its signer is
+ * credited on that tape. Without the second check a host would keep signed
+ * statements about a tape from anyone who has its address.
+ */
+async function checkTapeConfirmationUpload(
+  signed: Signed<unknown>,
+  store: BlobStore,
+): Promise<StatementCheck> {
+  const check = await checkTapeConfirmation(signed)
+  if (!check.ok) {
+    return { ok: false, problem: check.problem }
+  }
+  const { tape, personKey } = check.confirmation.payload
+  const stored = await storedTape(store, tape)
+  if (!stored) {
+    return { ok: false, problem: 'tape-missing' }
+  }
+  return creditedKeys(stored.payload).includes(personKey)
+    ? { ok: true }
+    : { ok: false, problem: 'not-credited' }
+}
+
+/** The verified tape stored here under this address. */
+async function storedTape(
+  store: BlobStore,
+  address: string,
+): Promise<Signed<Tape> | null> {
+  const meta = await store.stat(address)
+  if (meta?.mimeType !== STATEMENT_MIME_TYPE) {
+    return null
+  }
+  const stored = await readStoredStatement(store, address)
+  if (!stored) {
+    return null
+  }
+  const check = await checkTape(stored)
+  return check.ok ? check.tape : null
 }
 
 /** The verified certificate or vouch stored here under this address. */

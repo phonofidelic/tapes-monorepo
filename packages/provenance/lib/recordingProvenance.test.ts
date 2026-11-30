@@ -142,6 +142,7 @@ describe('verifyRecordingStatements', () => {
       await verify(fetched(claim), fetched(await receiptFor(claim))),
     ).toEqual({
       state: 'verified',
+      claimAddress: await statementAddress(claim),
       deviceKey,
       startedAt: '2026-10-05T12:00:00.000Z',
       endedAt: '2026-10-05T12:03:00.000Z',
@@ -195,10 +196,49 @@ describe('verifyRecordingStatements', () => {
 
     expect(await verify(fetched(claim))).toEqual({
       state: 'device-only',
+      claimAddress: await statementAddress(claim),
       deviceKey,
       startedAt: '2026-10-05T12:00:00.000Z',
       endedAt: '2026-10-05T12:03:00.000Z',
       sessionId: 'session-1',
+    })
+  })
+
+  it('names the claim its fields came from, for other statements to point at', async () => {
+    // A tape's running order names takes by their claim address, so the
+    // address has to come from the verifier rather than the document.
+    const claim = await signedClaim()
+    const receipt = await receiptFor(claim)
+
+    expect(await verify(fetched(claim), fetched(receipt))).toMatchObject({
+      claimAddress: await statementAddress(claim),
+    })
+  })
+
+  it('picks the same claim address whatever order the statements are listed in', async () => {
+    // Two passing claims for one recording happen when a device re-signs. Both
+    // describe the same audio, but `claimAddress` differs, and the document's
+    // list is peer-editable, so readers must not disagree about which to name.
+    const first = await signedClaim()
+    const second = await createRecordingClaim(
+      {
+        blob: { ...blob, mimeType: 'audio/mp4' },
+        startedAt: '2026-10-05T12:00:00.000Z',
+        endedAt: '2026-10-05T12:03:01.000Z',
+        sessionId: 'session-1',
+      },
+      deviceKeys,
+    )
+
+    const forwards = await verify(fetched(first), fetched(second))
+    const backwards = await verify(fetched(second), fetched(first))
+
+    expect(forwards).toEqual(backwards)
+    expect(forwards).toMatchObject({
+      claimAddress: [
+        await statementAddress(first),
+        await statementAddress(second),
+      ].sort()[0],
     })
   })
 
