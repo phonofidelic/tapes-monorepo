@@ -1,4 +1,4 @@
-import type { AutomergeUrl, DocHandle } from '@automerge/automerge-repo'
+import type { AutomergeUrl } from '@automerge/automerge-repo'
 import {
   decodeSignedStatement,
   MAX_STATEMENT_BYTES,
@@ -33,6 +33,12 @@ import type { RootDocument, TapeRecord } from './types'
  * Editing a tape makes a new statement at a new address, which is what drops
  * the confirmations of the version that was changed.
  */
+
+/**
+ * Changes the root document, as `useDocument`'s second value does. A function
+ * rather than a `DocHandle`, so a view can pass what the hook already gave it.
+ */
+export type ChangeRootDocument = (mutate: (doc: RootDocument) => void) => void
 
 /** Why a tape could not be assembled or confirmed. */
 export type TapeProblem =
@@ -114,7 +120,7 @@ async function bytesOf(signed: Signed<unknown>): Promise<StatementBytes> {
  */
 export async function assembleTape(
   appContext: AppContextValue,
-  handle: DocHandle<RootDocument>,
+  changeDoc: ChangeRootDocument,
   details: { endpoints: readonly BlobEndpoint[]; docUrl: AutomergeUrl } & {
     draft: TapeDraft
   },
@@ -123,7 +129,7 @@ export async function assembleTape(
   await requireAHost(details.endpoints, [{ address, bytes }], details.docUrl)
 
   const id = randomId()
-  handle.change((doc) => {
+  changeDoc((doc) => {
     // Read `tapes` back after creating it: the value `??=` returns is the
     // plain object, not the document's proxy. Documents made before tapes
     // existed have no such key.
@@ -143,7 +149,7 @@ export async function assembleTape(
  */
 export async function reassembleTape(
   appContext: AppContextValue,
-  handle: DocHandle<RootDocument>,
+  changeDoc: ChangeRootDocument,
   details: {
     endpoints: readonly BlobEndpoint[]
     docUrl: AutomergeUrl
@@ -155,7 +161,7 @@ export async function reassembleTape(
   await requireAHost(details.endpoints, [{ address, bytes }], details.docUrl)
 
   let superseded: string[] = []
-  handle.change((doc) => {
+  changeDoc((doc) => {
     const record = doc.tapes?.[details.id]
     if (!record) {
       return
@@ -187,7 +193,7 @@ export async function reassembleTape(
  */
 export async function confirmTapeCredits(
   appContext: AppContextValue,
-  handle: DocHandle<RootDocument>,
+  changeDoc: ChangeRootDocument,
   details: {
     endpoints: readonly BlobEndpoint[]
     docUrl: AutomergeUrl
@@ -214,7 +220,7 @@ export async function confirmTapeCredits(
     details.docUrl,
   )
 
-  handle.change((doc) => {
+  changeDoc((doc) => {
     const record = doc.tapes?.[details.id]
     if (!record || record.statements.includes(confirmation.address)) {
       return
@@ -231,10 +237,10 @@ export async function confirmTapeCredits(
  * the assembler, not evidence about the tape, and the UI says so.
  */
 export function requestTapeChanges(
-  handle: DocHandle<RootDocument>,
+  changeDoc: ChangeRootDocument,
   details: { id: string; personKey: string; note?: string },
 ): void {
-  handle.change((doc) => {
+  changeDoc((doc) => {
     const record = doc.tapes?.[details.id]
     if (!record) {
       return

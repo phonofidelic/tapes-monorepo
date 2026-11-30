@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AutomergeUrl, DocHandle } from '@automerge/automerge-repo'
+import type { AutomergeUrl } from '@automerge/automerge-repo'
 import {
   createTape,
   createTapeConfirmation,
@@ -73,13 +73,12 @@ const encoded = (signed: Signed<unknown>) =>
     .replace(/\//g, '_')
     .replace(/=+$/, '')
 
-/** A stand-in for an Automerge handle over one root document. */
-function stubHandle(doc: RootDocument) {
-  const handle = {
-    doc: () => doc,
-    change: (mutate: (doc: RootDocument) => void) => mutate(doc),
-  } as unknown as DocHandle<RootDocument>
-  return { handle, doc }
+/** A root document and the change function a view would pass in. */
+function stubDoc(doc: RootDocument) {
+  return {
+    changeDoc: (mutate: (doc: RootDocument) => void) => mutate(doc),
+    doc,
+  }
 }
 
 type Posted = { host: string; body: string }
@@ -160,9 +159,9 @@ describe('assembleTape', () => {
     const { tape, address } = await signedTape()
     mocks.signTape.mockResolvedValue(encoded(tape))
     const { posted } = stubHosts()
-    const { handle, doc } = stubHandle({ recordings: [], tapes: {} })
+    const { changeDoc, doc } = stubDoc({ recordings: [], tapes: {} })
 
-    const result = await assembleTape(context, handle, {
+    const result = await assembleTape(context, changeDoc, {
       endpoints: [LOCAL, REMOTE],
       docUrl: DOC_URL,
       draft,
@@ -182,9 +181,9 @@ describe('assembleTape', () => {
     const { tape, address } = await signedTape()
     mocks.signTape.mockResolvedValue(encoded(tape))
     stubHosts()
-    const { handle, doc } = stubHandle({ recordings: [] })
+    const { changeDoc, doc } = stubDoc({ recordings: [] })
 
-    const { id } = await assembleTape(context, handle, {
+    const { id } = await assembleTape(context, changeDoc, {
       endpoints: [LOCAL],
       docUrl: DOC_URL,
       draft,
@@ -199,9 +198,9 @@ describe('assembleTape', () => {
     const { tape, address } = await signedTape()
     mocks.signTape.mockResolvedValue(encoded(tape))
     stubHosts({ statuses: { [REMOTE.baseUrl]: 422 } })
-    const { handle, doc } = stubHandle({ recordings: [], tapes: {} })
+    const { changeDoc, doc } = stubDoc({ recordings: [], tapes: {} })
 
-    const { id } = await assembleTape(context, handle, {
+    const { id } = await assembleTape(context, changeDoc, {
       endpoints: [LOCAL, REMOTE],
       docUrl: DOC_URL,
       draft,
@@ -216,10 +215,10 @@ describe('assembleTape', () => {
     const { tape } = await signedTape()
     mocks.signTape.mockResolvedValue(encoded(tape))
     stubHosts({ statuses: { [LOCAL.baseUrl]: 422 } })
-    const { handle, doc } = stubHandle({ recordings: [], tapes: {} })
+    const { changeDoc, doc } = stubDoc({ recordings: [], tapes: {} })
 
     await expect(
-      assembleTape(context, handle, {
+      assembleTape(context, changeDoc, {
         endpoints: [LOCAL],
         docUrl: DOC_URL,
         draft,
@@ -231,10 +230,10 @@ describe('assembleTape', () => {
   it('lists nothing when the device is paired with no host', async () => {
     const { tape } = await signedTape()
     mocks.signTape.mockResolvedValue(encoded(tape))
-    const { handle, doc } = stubHandle({ recordings: [], tapes: {} })
+    const { changeDoc, doc } = stubDoc({ recordings: [], tapes: {} })
 
     await expect(
-      assembleTape(context, handle, {
+      assembleTape(context, changeDoc, {
         endpoints: [],
         docUrl: DOC_URL,
         draft,
@@ -253,7 +252,7 @@ describe('reassembleTape', () => {
     )
     mocks.signTape.mockResolvedValue(encoded(second.tape))
     const { deleted } = stubHosts()
-    const { handle, doc } = stubHandle({
+    const { changeDoc, doc } = stubDoc({
       recordings: [],
       tapes: {
         'tape-one': {
@@ -266,7 +265,7 @@ describe('reassembleTape', () => {
       },
     })
 
-    const result = await reassembleTape(context, handle, {
+    const result = await reassembleTape(context, changeDoc, {
       endpoints: [LOCAL],
       docUrl: DOC_URL,
       id: 'tape-one',
@@ -299,12 +298,12 @@ describe('confirmTapeCredits', () => {
     const { posted } = stubHosts({ held: { [address]: tape } })
     // The verifier fetched the tape before the UI offered to confirm it.
     await fetchStatements([LOCAL], [address])
-    const { handle, doc } = stubHandle({
+    const { changeDoc, doc } = stubDoc({
       recordings: [],
       tapes: { 'tape-one': { tape: address, statements: [address] } },
     })
 
-    const result = await confirmTapeCredits(context, handle, {
+    const result = await confirmTapeCredits(context, changeDoc, {
       endpoints: [LOCAL],
       docUrl: DOC_URL,
       id: 'tape-one',
@@ -330,12 +329,12 @@ describe('confirmTapeCredits', () => {
     )
     mocks.signTapeConfirmation.mockResolvedValue(encoded(confirmation))
     const { posted } = stubHosts()
-    const { handle } = stubHandle({
+    const { changeDoc } = stubDoc({
       recordings: [],
       tapes: { 'tape-one': { tape: address, statements: [address] } },
     })
 
-    await confirmTapeCredits(context, handle, {
+    await confirmTapeCredits(context, changeDoc, {
       endpoints: [LOCAL],
       docUrl: DOC_URL,
       id: 'tape-one',
@@ -356,7 +355,7 @@ describe('confirmTapeCredits', () => {
     const confirmationAddress = await statementAddress(confirmation)
     mocks.signTapeConfirmation.mockResolvedValue(encoded(confirmation))
     stubHosts({ held: { [address]: tape } })
-    const { handle, doc } = stubHandle({
+    const { changeDoc, doc } = stubDoc({
       recordings: [],
       tapes: {
         'tape-one': {
@@ -366,7 +365,7 @@ describe('confirmTapeCredits', () => {
       },
     })
 
-    await confirmTapeCredits(context, handle, {
+    await confirmTapeCredits(context, changeDoc, {
       endpoints: [LOCAL],
       docUrl: DOC_URL,
       id: 'tape-one',
@@ -382,17 +381,17 @@ describe('confirmTapeCredits', () => {
 
 describe('requestTapeChanges', () => {
   it('records an unsigned request, and replaces that person’s earlier one', () => {
-    const { handle, doc } = stubHandle({
+    const { changeDoc, doc } = stubDoc({
       recordings: [],
       tapes: { 'tape-one': { tape: 'aa'.repeat(32), statements: [] } },
     })
 
-    requestTapeChanges(handle, {
+    requestTapeChanges(changeDoc, {
       id: 'tape-one',
       personKey: ada,
       note: 'My name is spelled Ada.',
     })
-    requestTapeChanges(handle, { id: 'tape-one', personKey: ada })
+    requestTapeChanges(changeDoc, { id: 'tape-one', personKey: ada })
 
     const asked = doc.tapes?.['tape-one']?.changesRequested
     expect(asked).toHaveLength(1)
@@ -401,9 +400,9 @@ describe('requestTapeChanges', () => {
   })
 
   it('ignores a tape that is no longer in the document', () => {
-    const { handle, doc } = stubHandle({ recordings: [], tapes: {} })
+    const { changeDoc, doc } = stubDoc({ recordings: [], tapes: {} })
 
-    requestTapeChanges(handle, { id: 'gone', personKey: ada })
+    requestTapeChanges(changeDoc, { id: 'gone', personKey: ada })
 
     expect(doc.tapes).toEqual({})
   })
