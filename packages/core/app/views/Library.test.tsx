@@ -23,6 +23,8 @@ import {
   createHostReceipt,
   createRecordingClaim,
   createSessionRecord,
+  createTape,
+  createTapeConfirmation,
   createVouchRequest,
   encodeSignedStatement,
   exportPublicKey,
@@ -131,10 +133,13 @@ const changeDocument = vi.fn()
 // Handles for the repo walk that lists a revocation on other recordings.
 // Reassigned per test.
 let repoHandles: Record<string, unknown> = {}
+// The root document, reassigned per test so a test can list tapes on it.
+let rootDoc: RootDocument = { recordings: [RECORDING_URL] }
+
 vi.mock('@automerge/automerge-repo-react-hooks', () => ({
   useDocument: (url?: AutomergeUrl) => {
     if (url === REPO_URL) {
-      return [{ recordings: [RECORDING_URL] } as RootDocument, changeDocument]
+      return [rootDoc, changeDocument]
     }
     return [recording, changeDocument]
   },
@@ -160,12 +165,28 @@ vi.mock('@/localDeviceKey', () => ({
 let localPersonKey: string | undefined
 // The revocation the worker would sign, set by the tests that revoke.
 let signedRevocation: string | undefined
+// The tape confirmation the worker would sign, set by the tests that confirm.
+let signedTapeConfirmation: string | undefined
+// The tape the worker would sign, and the drafts core asked it to sign.
+let signedTape: string | undefined
+const signedDrafts: unknown[] = []
 vi.mock('@/personKey', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/personKey')>()),
   signDeviceRevocation: () =>
     signedRevocation
       ? Promise.resolve(signedRevocation)
       : Promise.reject(new Error('No person key')),
+  signTapeConfirmation: () =>
+    signedTapeConfirmation
+      ? Promise.resolve(signedTapeConfirmation)
+      : Promise.reject(new Error('No person key')),
+  // Records the draft core passed, so a test can check what was signed.
+  signTape: (_context: unknown, draft: unknown) => {
+    signedDrafts.push(draft)
+    return signedTape
+      ? Promise.resolve(signedTape)
+      : Promise.reject(new Error('No person key'))
+  },
   readPersonKeyStatus: () =>
     Promise.resolve(
       localPersonKey
@@ -182,6 +203,11 @@ vi.mock('@/personKey', async (importOriginal) => ({
 vi.mock('@/utils', () => ({
   useRequiredAutomergeUrl: () => ({ automergeUrl: REPO_URL }),
 }))
+
+// Applies to every test in the file, so a tape listed by one does not leak.
+beforeEach(() => {
+  rootDoc = { recordings: [RECORDING_URL] }
+})
 
 vi.mock('@/context/AudioPlayerContext', () => ({
   useAudioPlayer: () => ({
@@ -1151,5 +1177,520 @@ describe('provenance on a row', () => {
       change.mock.calls[0][0](doc)
       expect(doc.statements).toContain(await statementAddress(revocation))
     })
+  })
+})
+
+describe('tapes', () => {
+  const audio = { hash: HASH, size: 1024, mimeType: 'audio/wav' }
+
+  let samKeys: CryptoKeyPair
+  let adaKeys: CryptoKeyPair
+  let sam: string
+  let ada: string
+
+  beforeEach(async () => {
+    cleanup()
+    clearStatementCache()
+    localStorage.clear()
+    vi.unstubAllGlobals()
+    localDeviceKey = undefined
+    localPersonKey = undefined
+    signedTapeConfirmation = undefined
+    repoHandles = {}
+    samKeys = await generateSigningKeyPair()
+    adaKeys = await generateSigningKeyPair()
+    sam = await exportPublicKey(samKeys.publicKey)
+    ada = await exportPublicKey(adaKeys.publicKey)
+  })
+
+  /** A claim for the one recording in this library, by a throwaway device. */
+  const claimForTake = async () =>
+    createRecordingClaim(
+      {
+        blob: audio,
+        startedAt: '2026-11-20T17:00:00.000Z',
+        endedAt: '2026-11-20T17:04:00.000Z',
+      },
+      await generateSigningKeyPair(),
+    )
+
+  /** A tape Sam signed over one take, crediting Sam on drums and Ada on bass. */
+  const tapeOverTake = async (take: Signed<unknown>) =>
+    createTape(
+      {
+        title: 'Two clocks, no master',
+        notes: 'Rehearsal room, one afternoon.',
+        takes: [await statementAddress(take)],
+        credits: [
+          { personKey: sam, personName: 'Sam', roles: ['drums'] },
+          { personKey: ada, personName: 'Ada', roles: ['bass'] },
+        ],
+        assembledAt: new Date('2026-11-20T18:00:00.000Z'),
+      },
+      samKeys,
+    )
+
+  /**
+   * Lists a tape in the root document and serves the statements given, as the
+   * hosts would. The recording's own claim is listed on it too, so a take
+   * resolves to this library.
+   */
+  const showTape = async (
+    statements: Signed<unknown>[],
+    tape: Signed<unknown>,
+    appContext: AppContextValue = webContext,
+  ) => {
+    const served = new Map<string, Uint8Array>()
+    for (const statement of [...statements, tape]) {
+      served.set(await statementAddress(statement), statementBytes(statement))
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          return Promise.resolve(
+            Response.json(
+              {
+                hash: '0'.repeat(64),
+                size: 0,
+                mimeType: 'application/json',
+                ext: '.json',
+              },
+              { status: 201 },
+            ),
+          )
+        }
+        if (String(url).includes('/people')) {
+          return Promise.resolve(
+            Response.json({
+              people: [
+                {
+                  personKey: sam,
+                  name: 'Sam',
+                  hasPin: false,
+                  pinLocked: false,
+                },
+                {
+                  personKey: ada,
+                  name: 'Ada',
+                  hasPin: false,
+                  pinLocked: false,
+                },
+              ],
+            }),
+          )
+        }
+        const hash = String(url).split('/').at(-1) ?? ''
+        const bytes = served.get(hash)
+        return Promise.resolve(
+          bytes
+            ? new Response(bytes.slice(), { status: 200 })
+            : new Response(null, { status: 404 }),
+        )
+      }),
+    )
+    const tapeAddress = await statementAddress(tape)
+    const claim = statements[0]
+    recording = {
+      ...withBlob(),
+      statements: claim ? [await statementAddress(claim)] : [],
+    }
+    rootDoc = {
+      recordings: [RECORDING_URL],
+      tapes: {
+        'tape-one': { tape: tapeAddress, statements: [...served.keys()] },
+      },
+    }
+    renderLibrary(appContext, [ENDPOINT])
+    return { tapeAddress }
+  }
+
+  it('shows a tape’s title, its takes and who has confirmed', async () => {
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    const confirmation = await createTapeConfirmation(
+      {
+        tape: await statementAddress(tape),
+        confirmedAt: new Date('2026-11-21T09:00:00.000Z'),
+      },
+      adaKeys,
+    )
+    await showTape([take, confirmation], tape)
+
+    expect(await screen.findByText('Two clocks, no master')).toBeVisible()
+    const tapes = screen.getByRole('region', { name: 'Tapes' })
+    expect(tapes).toHaveTextContent('1 take')
+    expect(tapes).toHaveTextContent('everyone credited has confirmed')
+    // A confirmed name is the person's own word for it, so it is not quoted.
+    expect(tapes).toHaveTextContent('Sam · drums · confirmed')
+    expect(tapes).toHaveTextContent('Ada · bass · confirmed')
+  })
+
+  it('shows an unconfirmed credit as unconfirmed, and quotes the name', async () => {
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    await showTape([take], tape)
+
+    const tapes = await screen.findByRole('region', { name: 'Tapes' })
+    // Sam signed the tape, so Sam has confirmed. Ada has not.
+    await waitFor(() => expect(tapes).toHaveTextContent('waiting on 1 person'))
+    expect(tapes).toHaveTextContent('“Ada” · bass · not confirmed yet')
+  })
+
+  it('offers to confirm to a credited person on this device', async () => {
+    localPersonKey = ada
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    await showTape([take], tape)
+
+    expect(
+      await screen.findByRole('button', { name: 'Confirm these credits' }),
+    ).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Ask for changes' }),
+    ).toBeVisible()
+  })
+
+  it('does not offer to confirm to someone who is not credited', async () => {
+    localPersonKey = await exportPublicKey(
+      (await generateSigningKeyPair()).publicKey,
+    )
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    await showTape([take], tape)
+
+    await screen.findByText('Two clocks, no master')
+    expect(
+      screen.queryByRole('button', { name: 'Confirm these credits' }),
+    ).toBeNull()
+  })
+
+  it('does not offer to confirm on the desktop host, which has no person key', async () => {
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    await showTape([take], tape, electronContext())
+
+    await screen.findByText('Two clocks, no master')
+    expect(
+      screen.queryByRole('button', { name: 'Confirm these credits' }),
+    ).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Make a tape' })).toBeNull()
+  })
+
+  it('says a request for changes is unsigned', async () => {
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    const tapeAddress = await statementAddress(tape)
+    const served = [take]
+    const addresses = await Promise.all(
+      [...served, tape].map((statement) => statementAddress(statement)),
+    )
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const hash = String(url).split('/').at(-1) ?? ''
+        const index = addresses.indexOf(hash)
+        return index === -1
+          ? new Response(null, { status: 404 })
+          : new Response(statementBytes([...served, tape][index]).slice(), {
+              status: 200,
+            })
+      }),
+    )
+    recording = { ...withBlob(), statements: [addresses[0]] }
+    rootDoc = {
+      recordings: [RECORDING_URL],
+      tapes: {
+        'tape-one': {
+          tape: tapeAddress,
+          statements: addresses,
+          changesRequested: [
+            {
+              personKey: ada,
+              note: 'My name is spelled Ada.',
+              requestedAt: '2026-11-21T09:00:00.000Z',
+            },
+          ],
+        },
+      },
+    }
+    renderLibrary(webContext, [ENDPOINT])
+
+    const tapes = await screen.findByRole('region', { name: 'Tapes' })
+    await waitFor(() =>
+      expect(tapes).toHaveTextContent(
+        'Nobody signs a request, so this is a message, not evidence.',
+      ),
+    )
+    expect(tapes).toHaveTextContent('My name is spelled Ada.')
+  })
+
+  it('says so when no host can serve the tape statement', async () => {
+    const take = await claimForTake()
+    const tape = await tapeOverTake(take)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response(null, { status: 404 }))),
+    )
+    recording = withBlob()
+    rootDoc = {
+      recordings: [RECORDING_URL],
+      tapes: {
+        'tape-one': { tape: await statementAddress(tape), statements: [] },
+      },
+    }
+    renderLibrary(webContext, [ENDPOINT])
+
+    expect(
+      await screen.findByText(
+        'A tape is listed here, but no host could serve it. The host may be offline.',
+      ),
+    ).toBeVisible()
+  })
+
+  describe('picking takes', () => {
+    it('lets a guest with a person key pick takes and open the prompt', async () => {
+      localPersonKey = sam
+      const take = await claimForTake()
+      const tape = await tapeOverTake(take)
+      await showTape([take], tape)
+
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Make a tape' }),
+      )
+      expect(
+        screen.getByText(
+          'Pick the takes for this tape, in the order you want them.',
+        ),
+      ).toBeVisible()
+
+      await userEvent.click(
+        await screen.findByRole('checkbox', { name: /Put on this tape/ }),
+      )
+      expect(screen.getByText('Track 1')).toBeVisible()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(screen.getByRole('dialog', { name: 'Make a tape' })).toBeVisible()
+      expect(
+        screen.getByText('1 take, in the order you picked them.'),
+      ).toBeVisible()
+    })
+
+    it('will not let an unsigned take go on a tape', async () => {
+      localPersonKey = sam
+      // No statements, so nothing for a tape to point at.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => Promise.resolve(new Response(null, { status: 404 }))),
+      )
+      recording = withBlob()
+      renderLibrary(webContext, [ENDPOINT])
+
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Make a tape' }),
+      )
+
+      expect(
+        await screen.findByText('Not signed, so it cannot go on a tape.'),
+      ).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+    })
+  })
+})
+
+describe('confirming a tape’s credits', () => {
+  it('sends the tape before the confirmation, and lists the confirmation', async () => {
+    // Clicking Confirm is the whole point of the feature, so it is worth
+    // driving end to end: the host refuses a confirmation until it holds the
+    // tape it names, so the order of the two uploads matters.
+    const samKeys = await generateSigningKeyPair()
+    const adaKeys = await generateSigningKeyPair()
+    const sam = await exportPublicKey(samKeys.publicKey)
+    const ada = await exportPublicKey(adaKeys.publicKey)
+    cleanup()
+    clearStatementCache()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    localPersonKey = ada
+
+    const take = await createRecordingClaim(
+      {
+        blob: { hash: HASH, size: 1024, mimeType: 'audio/wav' },
+        startedAt: '2026-11-20T17:00:00.000Z',
+        endedAt: '2026-11-20T17:04:00.000Z',
+      },
+      await generateSigningKeyPair(),
+    )
+    const tape = await createTape(
+      {
+        title: 'Two clocks, no master',
+        takes: [await statementAddress(take)],
+        credits: [
+          { personKey: sam, personName: 'Sam', roles: ['drums'] },
+          { personKey: ada, personName: 'Ada', roles: ['bass'] },
+        ],
+        assembledAt: new Date('2026-11-20T18:00:00.000Z'),
+      },
+      samKeys,
+    )
+    const tapeAddress = await statementAddress(tape)
+    const confirmation = await createTapeConfirmation(
+      { tape: tapeAddress },
+      adaKeys,
+    )
+    signedTapeConfirmation = encodeSignedStatement(confirmation)
+
+    const served = new Map<string, Uint8Array>([
+      [await statementAddress(take), statementBytes(take)],
+      [tapeAddress, statementBytes(tape)],
+    ])
+    const posted: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body =
+            init.body instanceof Blob
+              ? await init.body.text()
+              : String(init.body)
+          posted.push(
+            (JSON.parse(body) as { payload: { type: string } }).payload.type,
+          )
+          return Response.json(
+            {
+              hash: '0'.repeat(64),
+              size: 0,
+              mimeType: 'application/json',
+              ext: '.json',
+            },
+            { status: 201 },
+          )
+        }
+        const bytes = served.get(String(url).split('/').at(-1) ?? '')
+        return bytes
+          ? new Response(bytes.slice(), { status: 200 })
+          : new Response(null, { status: 404 })
+      }),
+    )
+    recording = { ...withBlob(), statements: [await statementAddress(take)] }
+    rootDoc = {
+      recordings: [RECORDING_URL],
+      tapes: { 'tape-one': { tape: tapeAddress, statements: [tapeAddress] } },
+    }
+    changeDocument.mockClear()
+    renderLibrary(webContext, [ENDPOINT])
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Confirm these credits' }),
+    )
+
+    await waitFor(() =>
+      expect(posted).toEqual(['tapes/tape@1', 'tapes/tape-confirm@1']),
+    )
+    expect(changeDocument).toHaveBeenCalled()
+  })
+})
+
+describe('assembling a tape', () => {
+  it('signs the draft the assembler filled in and sends it to the host', async () => {
+    const samKeys = await generateSigningKeyPair()
+    const sam = await exportPublicKey(samKeys.publicKey)
+    cleanup()
+    clearStatementCache()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    localPersonKey = sam
+    signedDrafts.length = 0
+
+    const take = await createRecordingClaim(
+      {
+        blob: { hash: HASH, size: 1024, mimeType: 'audio/wav' },
+        startedAt: '2026-11-20T17:00:00.000Z',
+        endedAt: '2026-11-20T17:04:00.000Z',
+      },
+      await generateSigningKeyPair(),
+    )
+    const takeAddress = await statementAddress(take)
+    const tape = await createTape(
+      {
+        title: 'Two clocks, no master',
+        takes: [takeAddress],
+        credits: [{ personKey: sam, personName: 'Sam', roles: ['drums'] }],
+        assembledAt: new Date('2026-11-20T18:00:00.000Z'),
+      },
+      samKeys,
+    )
+    signedTape = encodeSignedStatement(tape)
+
+    const posted: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          const body =
+            init.body instanceof Blob
+              ? await init.body.text()
+              : String(init.body)
+          posted.push(
+            (JSON.parse(body) as { payload: { type: string } }).payload.type,
+          )
+          return Response.json(
+            {
+              hash: '0'.repeat(64),
+              size: 0,
+              mimeType: 'application/json',
+              ext: '.json',
+            },
+            { status: 201 },
+          )
+        }
+        if (String(url).includes('/people')) {
+          return Response.json({
+            people: [
+              { personKey: sam, name: 'Sam', hasPin: false, pinLocked: false },
+            ],
+          })
+        }
+        return String(url).endsWith(takeAddress)
+          ? new Response(statementBytes(take).slice(), { status: 200 })
+          : new Response(null, { status: 404 })
+      }),
+    )
+    recording = { ...withBlob(), statements: [takeAddress] }
+    changeDocument.mockClear()
+    renderLibrary(webContext, [ENDPOINT])
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Make a tape' }),
+    )
+    await userEvent.click(
+      await screen.findByRole('checkbox', { name: /Put on this tape/ }),
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+    const prompt = screen.getByRole('dialog', { name: 'Make a tape' })
+    await userEvent.type(
+      within(prompt).getByLabelText('Title'),
+      'Two clocks, no master',
+    )
+    // Nobody is credited until the assembler says so, and a tape needs one.
+    expect(
+      within(prompt).getByRole('button', { name: 'Sign this tape' }),
+    ).toBeDisabled()
+    await userEvent.click(
+      await within(prompt).findByRole('button', { name: 'Sam (you)' }),
+    )
+    await userEvent.type(within(prompt).getByLabelText('What Sam did'), 'drums')
+    await userEvent.click(
+      within(prompt).getByRole('button', { name: 'Sign this tape' }),
+    )
+
+    await waitFor(() => expect(posted).toEqual(['tapes/tape@1']))
+    expect(signedDrafts.at(-1)).toEqual({
+      title: 'Two clocks, no master',
+      takes: [takeAddress],
+      credits: [{ personKey: sam, personName: 'Sam', roles: ['drums'] }],
+    })
+    expect(changeDocument).toHaveBeenCalled()
   })
 })

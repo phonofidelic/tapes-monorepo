@@ -221,8 +221,11 @@ async function initializeRepo({
       signal: AbortSignal.timeout(30 * 1000),
     })
   } else {
+    // `tapes` is created here, not on first use: two guests each creating the
+    // key would make conflicting maps, and Automerge would keep one.
     handle = repo.create<RootDocument>({
       recordings: [],
+      tapes: {},
     })
   }
 

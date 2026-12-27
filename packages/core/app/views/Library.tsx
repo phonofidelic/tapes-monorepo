@@ -26,9 +26,14 @@ import { useBlobEndpoints } from '@/context/BlobContext'
 import { usePins } from '@/context/PinContext'
 import { deleteBlobEverywhere } from '@/blobClient'
 import { revokeDevice, type RevokedDevice } from '@/deviceRevocation'
+import { AssembleTape } from '@/components/AssembleTape'
 import { FormattedTime } from '@/components/FormattedTime'
 import { PlaybackSummary } from '@/components/PlaybackSummary'
 import { ProvenanceSummary } from '@/components/ProvenanceSummary'
+import { TapesSection } from '@/components/TapesSection'
+import { usePersonKey } from '@/hooks/usePersonKey'
+import { useRecordingProvenance } from '@/hooks/useRecordingProvenance'
+import { assembleTape } from '@/tapes'
 import { useRequiredAutomergeUrl } from '@/utils'
 import { createPortal } from 'react-dom'
 import { usePortals } from '@/context/PortalsContext'
@@ -39,9 +44,49 @@ export function Library() {
     suspense: true,
   })
   const { container: editorPortal } = usePortals('editorPortal')
+  const appContext = useAppContext()
+  const blobEndpoints = useBlobEndpoints()
+  const { status: personKey, update: updatePersonKey } = usePersonKey()
 
   const [editingUrl, setEditingUrl] = useState<AutomergeUrl | null>(null)
   const handleCloseEditor = useCallback(() => setEditingUrl(null), [])
+
+  // Picking takes for a tape. The order they were picked in is the running
+  // order, so this is a list and not a set. A take is named by its claim
+  // address: that is what a tape points at, and the only part of a recording
+  // a signature covers.
+  const [picking, setPicking] = useState(false)
+  const [picked, setPicked] = useState<string[]>([])
+  const [assembling, setAssembling] = useState(false)
+  const togglePicked = useCallback(
+    (claimAddress: string) =>
+      setPicked((held) =>
+        held.includes(claimAddress)
+          ? held.filter((each) => each !== claimAddress)
+          : [...held, claimAddress],
+      ),
+    [],
+  )
+  const stopPicking = () => {
+    setPicking(false)
+    setPicked([])
+    setAssembling(false)
+  }
+  // Only a guest holds a person key, and only a person key can sign a tape.
+  const canAssemble = appContext.type === 'web-client' && personKey?.exists
+
+  // Which takes this library holds, so a tape can say when one of its takes is
+  // not here. Filled in by the rows as their statements check out.
+  const [takesHere, setTakesHere] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const noteTakeHere = useCallback(
+    (claimAddress: string) =>
+      setTakesHere((held) =>
+        held.has(claimAddress) ? held : new Set(held).add(claimAddress),
+      ),
+    [],
+  )
 
   const deleteRecording = (url: AutomergeUrl) => {
     changeDocState((doc) => {
@@ -54,6 +99,47 @@ export function Library() {
   return (
     <>
       <div className="flex touch-pan-y flex-col overscroll-contain">
+        <TapesSection
+          tapes={docState?.tapes}
+          changeDoc={changeDocState}
+          docUrl={automergeUrl}
+          personKey={personKey}
+          onPersonKeyRestored={updatePersonKey}
+          takesHere={takesHere}
+        />
+        {canAssemble && (
+          <div className="border-b-subtle flex flex-wrap items-center gap-2 border-b p-4">
+            {!picking ? (
+              <Button
+                className="w-fit p-2 ring-1 ring-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                onClick={() => setPicking(true)}
+              >
+                Make a tape
+              </Button>
+            ) : (
+              <>
+                <p className="text-xs text-zinc-400" role="status">
+                  {picked.length === 0
+                    ? 'Pick the takes for this tape, in the order you want them.'
+                    : `${picked.length} picked, in the order you picked them.`}
+                </p>
+                <Button
+                  className="w-fit p-2 ring-1 ring-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  disabled={picked.length === 0}
+                  onClick={() => setAssembling(true)}
+                >
+                  Next
+                </Button>
+                <Button
+                  className="w-fit p-2 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  onClick={stopPicking}
+                >
+                  Cancel
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         <Suspense>
           <ul>
             {docState?.recordings.map((url) => {
@@ -65,6 +151,10 @@ export function Library() {
                     onOpenEditor={() => {
                       setEditingUrl(url)
                     }}
+                    picking={picking}
+                    picked={picked}
+                    onTogglePicked={togglePicked}
+                    onTakeHere={noteTakeHere}
                   />
                 </Suspense>
               )
@@ -72,6 +162,21 @@ export function Library() {
           </ul>
         </Suspense>
       </div>
+      {assembling && appContext.type === 'web-client' && (
+        <AssembleTape
+          takes={picked}
+          personKey={personKey?.exists ? personKey.publicKey : undefined}
+          onAssemble={async (draft) => {
+            await assembleTape(appContext, changeDocState, {
+              endpoints: blobEndpoints,
+              docUrl: automergeUrl,
+              draft,
+            })
+            stopPicking()
+          }}
+          onCancel={() => setAssembling(false)}
+        />
+      )}
       {editorPortal &&
         createPortal(
           <div
@@ -96,14 +201,81 @@ export function Library() {
   )
 }
 
+/**
+ * The checkbox for putting this take on a tape, and the running-order number
+ * once it is picked.
+ *
+ * A tape points at a take's signed claim, so a take with no claim that passed
+ * cannot go on one: there is nothing for the tape to name. That is said here
+ * rather than leaving an unexplained gap. The claim address comes from the
+ * verifier, never from the document, which any peer can edit.
+ */
+function TakePicker({
+  recording,
+  picking,
+  picked,
+  onTogglePicked,
+  onTakeHere,
+}: {
+  recording: Recording
+  picking: boolean
+  picked: string[]
+  onTogglePicked: (claimAddress: string) => void
+  onTakeHere: (claimAddress: string) => void
+}) {
+  const provenance = useRecordingProvenance(recording)
+  const claimAddress =
+    provenance.state === 'verified' || provenance.state === 'device-only'
+      ? provenance.claimAddress
+      : undefined
+
+  useEffect(() => {
+    if (claimAddress) {
+      onTakeHere(claimAddress)
+    }
+  }, [claimAddress, onTakeHere])
+
+  if (!picking) {
+    return null
+  }
+  if (!claimAddress) {
+    return (
+      <p className="p-1 text-xs text-zinc-400">
+        Not signed, so it cannot go on a tape.
+      </p>
+    )
+  }
+  const order = picked.indexOf(claimAddress)
+  return (
+    <label className="flex items-center gap-2 p-1 text-xs text-zinc-400">
+      <input
+        type="checkbox"
+        checked={order !== -1}
+        onChange={() => onTogglePicked(claimAddress)}
+      />
+      {order === -1 ? 'Put on this tape' : `Track ${order + 1}`}
+    </label>
+  )
+}
+
 function LibraryListItem({
   automergeUrl,
   onDelete,
   onOpenEditor,
+  picking,
+  picked,
+  onTogglePicked,
+  onTakeHere,
 }: {
   automergeUrl: AutomergeUrl
   onDelete: (url: AutomergeUrl) => void
   onOpenEditor: () => void
+  /** Whether takes are being picked for a tape. */
+  picking: boolean
+  /** Claim addresses already picked, in running order. */
+  picked: string[]
+  onTogglePicked: (claimAddress: string) => void
+  onTakeHere: (claimAddress: string) => void
 }) {
   const appContext = useAppContext()
   const [recording] = useDocument<Recording>(automergeUrl, {
@@ -145,6 +317,13 @@ function LibraryListItem({
     <>
       <div className="group flex w-full justify-between p-4">
         <div>
+          <TakePicker
+            recording={recording}
+            picking={picking}
+            picked={picked}
+            onTogglePicked={onTogglePicked}
+            onTakeHere={onTakeHere}
+          />
           <span className="has-[button]:hover:shadow-xs">
             <Button
               className="p-1"

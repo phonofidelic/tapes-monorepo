@@ -2,10 +2,14 @@ import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkPasskeyRecordWrite,
+  checkTape,
+  checkTapeConfirmation,
   decodeSignedStatement,
   parseBackupText,
   passkeyRecordKey,
   personKeyServiceToken,
+  TAPE_CONFIRMATION_TYPE,
+  TAPE_TYPE,
   toBase64Url,
 } from '@tapes-monorepo/provenance'
 import { createPersonIdentity } from './personKey'
@@ -13,11 +17,14 @@ import {
   personKeyStatus,
   recordPersonKeyWithPasskey,
   restorePersonKeyWithPasskey,
+  signTape,
+  signTapeConfirmation,
 } from './personKeyRequests'
 
 /**
  * The worker's half of passkey recovery: wrapping the stored person key for
- * a passkey, and taking it up again on a device that holds nothing.
+ * a passkey, and taking it up again on a device that holds nothing. Also the
+ * signing it does for tapes, which needs the same person key.
  */
 
 const PASSKEY = {
@@ -118,5 +125,63 @@ describe('restorePersonKeyWithPasskey', () => {
     expect(
       await restorePersonKeyWithPasskey('hello', PASSKEY.prf, 'New phone'),
     ).toEqual({ ok: false, problem: 'unreadable' })
+  })
+})
+
+describe('signTape', () => {
+  const draft = {
+    title: 'Two clocks, no master',
+    takes: ['ff'.repeat(32)],
+    credits: [
+      { personKey: 'key-sam', personName: 'Sam', roles: ['drums'] },
+      { personKey: 'key-ada', personName: 'Ada', roles: ['bass'] },
+    ],
+  }
+
+  it('signs the tape with this device’s person key', async () => {
+    const personKey = await thisDevicesPersonKey()
+
+    const { tape } = await signTape(draft)
+
+    const signed = decodeSignedStatement(tape)
+    if (!signed) throw new Error('the tape did not decode')
+    const check = await checkTape(signed)
+    expect(check).toMatchObject({ ok: true })
+    expect(signed.payload).toMatchObject({
+      type: TAPE_TYPE,
+      title: 'Two clocks, no master',
+      personKey,
+    })
+  })
+
+  it('refuses where there is no person key to sign with', async () => {
+    // A device the host merely vouched for holds no person key. A vouch is the
+    // host's word about a device, not a person standing behind credits.
+    await expect(signTape(draft)).rejects.toThrow(
+      'There is no person key to assemble a tape with',
+    )
+  })
+})
+
+describe('signTapeConfirmation', () => {
+  it('signs a confirmation of one tape’s credits', async () => {
+    const personKey = await thisDevicesPersonKey()
+
+    const { confirmation } = await signTapeConfirmation('bb'.repeat(32))
+
+    const signed = decodeSignedStatement(confirmation)
+    if (!signed) throw new Error('the confirmation did not decode')
+    expect(await checkTapeConfirmation(signed)).toMatchObject({ ok: true })
+    expect(signed.payload).toMatchObject({
+      type: TAPE_CONFIRMATION_TYPE,
+      tape: 'bb'.repeat(32),
+      personKey,
+    })
+  })
+
+  it('refuses where there is no person key to confirm with', async () => {
+    await expect(signTapeConfirmation('bb'.repeat(32))).rejects.toThrow(
+      'There is no person key to confirm credits with',
+    )
   })
 })

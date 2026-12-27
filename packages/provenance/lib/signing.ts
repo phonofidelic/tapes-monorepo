@@ -112,6 +112,17 @@ export async function verifyStatement(
 export const STATEMENT_MIME_TYPE = 'application/json'
 
 /**
+ * The largest signed statement a host will take. Statements are a few hundred
+ * bytes, so this is a stop, not a policy.
+ *
+ * It lives here rather than with the host's upload checks because a signer has
+ * to know it too. A tape carries free text and a list of takes, so it is the
+ * one statement a person can make too big; signing one no host would take
+ * would leave nothing to undo.
+ */
+export const MAX_STATEMENT_BYTES = 64 * 1024
+
+/**
  * The bytes a signed statement is stored as: its canonical JSON. A store that
  * addresses objects by sha-256 files it under its `statementAddress`.
  */

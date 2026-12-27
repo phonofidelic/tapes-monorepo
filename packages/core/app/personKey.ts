@@ -1,6 +1,7 @@
 import {
   decodeSignedStatement,
   type RevocationReason,
+  type TapeCredit,
 } from '@tapes-monorepo/provenance'
 import type { AppContextValue } from '@/context/AppContext'
 import { callWorker } from '@/workerClient'
@@ -176,6 +177,49 @@ export async function signDeviceRevocation(
     device,
   )
   return revocation
+}
+
+/**
+ * Signs a tape with this device's person key. The assembler stands behind the
+ * title, the running order and every credit by signing it.
+ */
+export async function signTape(
+  appContext: AppContextValue,
+  tape: {
+    title: string
+    notes?: string
+    takes: string[]
+    credits: TapeCredit[]
+  },
+): Promise<string> {
+  if (appContext.type !== 'web-client') {
+    throw new Error('Only a guest with a person key can assemble a tape')
+  }
+  const { tape: signed } = await callWorker<{ tape: string }>(
+    appContext.worker,
+    'person:sign-tape',
+    tape,
+  )
+  return signed
+}
+
+/**
+ * Signs a confirmation of one tape's credits. Only a person key can confirm, so
+ * a device the host merely vouched for has to restore its person key first.
+ */
+export async function signTapeConfirmation(
+  appContext: AppContextValue,
+  tape: string,
+): Promise<string> {
+  if (appContext.type !== 'web-client') {
+    throw new Error('Only a guest with a person key can confirm credits')
+  }
+  const { confirmation } = await callWorker<{ confirmation: string }>(
+    appContext.worker,
+    'person:sign-tape-confirm',
+    { tape },
+  )
+  return confirmation
 }
 
 /** Notes that the host already has the restored person on its roster. */

@@ -430,4 +430,96 @@ describe('collectOrphanedBlobs', () => {
       expect(await store().has(record)).toBe(true)
     })
   })
+
+  describe('tapes', () => {
+    /** Lists a tape and its confirmations in the root document. */
+    async function listTape(
+      root: AutomergeUrl,
+      id: string,
+      record: { tape: string; statements: string[] },
+    ) {
+      const editing = openRepo()
+      const handle = await editing.find<RootDocument>(root)
+      handle.change((doc) => {
+        // Read `doc.tapes` back after creating it. The value `??=` returns is
+        // the plain object, not the document's proxy, so writing through it
+        // would change nothing.
+        doc.tapes ??= {}
+        doc.tapes[id] = record
+      })
+      await editing.flush()
+    }
+
+    it('counts a tape’s statements as live', async () => {
+      const { root } = await seedRootDocument([{ contents: 'a take' }])
+      // Stored under another document, so only the root's tape list names it.
+      const tape = await ingestStatement('{"tape":1}', 'automerge:elsewhere')
+      const confirmation = await ingestStatement(
+        '{"confirm":1}',
+        'automerge:elsewhere',
+      )
+      await listTape(root, 'tape-one', {
+        tape,
+        statements: [tape, confirmation],
+      })
+
+      const result = await collectOrphanedBlobs({
+        repo: openRepo(),
+        store: store(),
+        storagePath,
+        seedRoots: [root],
+        now: afterGrace(),
+      })
+
+      // The take's audio, plus the tape and its confirmation.
+      expect(result.live).toBe(3)
+      expect(result.swept).toEqual([])
+      expect(await store().has(tape)).toBe(true)
+      expect(await store().has(confirmation)).toBe(true)
+    })
+
+    it('keeps a confirmation a peer dropped from the tape’s list', async () => {
+      const { root } = await seedRootDocument([{ contents: 'a take' }])
+      const tape = await ingestStatement('{"tape":1}', root)
+      const confirmation = await ingestStatement('{"confirm":1}', root)
+      await listTape(root, 'tape-one', { tape, statements: [tape] })
+
+      const result = await collectOrphanedBlobs({
+        repo: openRepo(),
+        store: store(),
+        storagePath,
+        seedRoots: [root],
+        now: afterGrace(),
+      })
+
+      expect(result.swept).toEqual([])
+      expect(await store().has(confirmation)).toBe(true)
+    })
+
+    it('tolerates junk in the tape list, as any peer can write it', async () => {
+      const { root } = await seedRootDocument([{ contents: 'a take' }])
+      const tape = await ingestStatement('{"tape":1}', 'automerge:elsewhere')
+      const editing = openRepo()
+      const handle = await editing.find<RootDocument>(root)
+      handle.change((doc) => {
+        doc.tapes ??= {}
+        const tapes = doc.tapes as unknown as Record<string, unknown>
+        tapes['tape-one'] = { tape, statements: [tape, 7, null] }
+        tapes['junk'] = 'not a record'
+      })
+      await editing.flush()
+
+      const result = await collectOrphanedBlobs({
+        repo: openRepo(),
+        store: store(),
+        storagePath,
+        seedRoots: [root],
+        now: afterGrace(),
+      })
+
+      expect(result.abortedReason).toBeUndefined()
+      expect(result.swept).toEqual([])
+      expect(await store().has(tape)).toBe(true)
+    })
+  })
 })

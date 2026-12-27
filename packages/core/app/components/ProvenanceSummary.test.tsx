@@ -42,6 +42,7 @@ const vouched: ProvenanceState = {
   state: 'verified',
   receivedAt: '2026-11-20T18:05:00.000Z',
   recordedByHost: false,
+  claimAddress: 'ac'.repeat(32),
   deviceKey: DEVICE_KEY,
   startedAt: '2026-11-20T18:00:00.000Z',
   endedAt: '2026-11-20T18:04:00.000Z',
