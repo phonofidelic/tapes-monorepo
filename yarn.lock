@@ -11093,9 +11093,9 @@ __metadata:
   linkType: hard
 
 "fake-indexeddb@npm:^6.2.5":
-  version: 6.2.7
-  resolution: "fake-indexeddb@npm:6.2.7"
-  checksum: 10c0/634bf90ba77ffd834a347661a6f7a6dc00d97b18ae49d49e437d454a42b9250dfe92144799605255b25428df577349b9195d0c150df3507edc003e26120f81ae
+  version: 6.2.9
+  resolution: "fake-indexeddb@npm:6.2.9"
+  checksum: 10c0/28b69dca08edab0f1fb1935f38f3d92e7d1639e2c0dc222a394c232c8709889e22a8308d970893f59a90c5a48964d1c68da48ec4ad3831c5fba8e8a9a185d928
   languageName: node
   linkType: hard
 
