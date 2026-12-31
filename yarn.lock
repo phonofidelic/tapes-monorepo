@@ -9830,7 +9830,7 @@ __metadata:
     "@typescript-eslint/parser": "npm:^8.0.0"
     "@vitejs/plugin-react": "npm:^6.0.3"
     clsx: "npm:^2.1.1"
-    electron: "npm:43.8.7"
+    electron: "npm:43.10.1"
     electron-devtools-installer: "npm:^4.0.0"
     electron-squirrel-startup: "npm:^1.0.1"
     esbuild-register: "npm:^3.6.0"
@@ -9980,9 +9980,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"electron@npm:43.8.7":
-  version: 43.8.7
-  resolution: "electron@npm:43.8.7"
+"electron@npm:43.10.1":
+  version: 43.10.1
+  resolution: "electron@npm:43.10.1"
   dependencies:
     "@electron-internal/extract-zip": "npm:^1.0.1"
     "@electron/get": "npm:^5.0.0"
@@ -9990,7 +9990,7 @@ __metadata:
   bin:
     electron: cli.js
     install-electron: install.js
-  checksum: 10c0/a01c39f7b99a35d8c14beecf6e5bb8717412244c2dc2621174b296a820614f9a7f64bb7d1dfed423625f51bea16415eda3ffd4931c98b03f47f6f5759a9f3675
+  checksum: 10c0/48f3572bf52655d78dea516e6d0751ff6ae70096269a723a725f3fdb9ac659f353a0fdd0c539c4e940fbd1b3d22ae44ce7b33cbcab4785713ee7b3c8c86b692c
   languageName: node
   linkType: hard
 
