@@ -1,6 +1,6 @@
 {
   "name": "web-client",
-  "packageManager": "yarn@4.17.1",
+  "packageManager": "yarn@4.19.0",
   "version": "1.0.0",
   "private": true,
   "type": "module",
