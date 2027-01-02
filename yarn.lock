@@ -12268,10 +12268,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hash-wasm@npm:4.12.0":
-  version: 4.12.0
-  resolution: "hash-wasm@npm:4.12.0"
-  checksum: 10c0/6cb95055319810b6f673de755289960683a9831807690795f0e8918b2fd7e6ae5b82a9dc47cbace171cf2814b412ef68c315a0ead0b4d96bd3e56a05e4bde136
+"hash-wasm@npm:4.13.0":
+  version: 4.13.0
+  resolution: "hash-wasm@npm:4.13.0"
+  checksum: 10c0/9dd3e8a360b4c333b5d59bf54d592c496a79b6d7ce25092d5509917e739dd1391fe3a92a22834828c69e87e5e97b4b7dad84e81378a80e92d1ae438d620ad305
   languageName: node
   linkType: hard
 
@@ -19483,7 +19483,7 @@ __metadata:
     eslint-plugin-import: "npm:^2.31.0"
     fake-indexeddb: "npm:^6.2.5"
     globals: "npm:^17.0.0"
-    hash-wasm: "npm:4.12.0"
+    hash-wasm: "npm:4.13.0"
     postcss: "npm:^8.4.49"
     react: "npm:^19.0.0"
     react-dom: "npm:^19.0.0"
