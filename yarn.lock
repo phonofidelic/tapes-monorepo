@@ -19197,8 +19197,8 @@ __metadata:
   linkType: hard
 
 "vite-plugin-require@npm:^1.2.14":
-  version: 1.3.0
-  resolution: "vite-plugin-require@npm:1.3.0"
+  version: 1.4.0
+  resolution: "vite-plugin-require@npm:1.4.0"
   dependencies:
     "@babel/generator": "npm:^7.24.5"
     "@babel/parser": "npm:^7.24.5"
@@ -19209,7 +19209,7 @@ __metadata:
     webpack: "npm:^4.46.0 || ^5.0.0"
   peerDependencies:
     vite: ^2.0.0 || ^3.0.0 || ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
-  checksum: 10c0/51057ae06e9b8fa03f4840da4fcc52ec85fc5534466d6abc30e38f45175492fad7ef798b7a0a03fe264f98788b246aeb8b096fae4a6ae6f6f8f3a97f77485adb
+  checksum: 10c0/3aef0308a6816008819de9c70281260588e7dcfc80c56ff4de84bda2907d8a22ba0b74f5493719f2fa7ee21d435d1ba6b05709ec730860914761306fc82f97a5
   languageName: node
   linkType: hard
 
